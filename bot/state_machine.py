@@ -80,9 +80,10 @@ class SingleMatchRunner:
             # 刚启动应用时只探测启动页和可能直接恢复的大厅，避免每一帧
             # 扫描全部流程模板，使“开始游戏”出现后能尽快点击。
             LOGGER.info("快速等待启动页")
-            current = self.gateway.wait_for_any(
+            current = self.overlays.wait_for_target(
                 ("start_game", "battle"),
                 timeout=self.config.launch_timeout,
+                handle_overlays=False,
             )
         else:
             initial_candidates = self.NAVIGATION + self.gateway.available_templates(
@@ -245,7 +246,10 @@ class SingleMatchRunner:
                 next_foreground_check = now + 30.0
 
             # 局内不会出现大厅弹窗，只扫描结算锚点，避免每轮匹配全部模板。
-            match = self.gateway.find_first(self.RESULT_SEQUENCE)
+            match = self.gateway.find_first(
+                self.overlays.terminal_probe_names() + self.RESULT_SEQUENCE
+            )
+            self.overlays.raise_if_terminal(match)
             if match is not None:
                 LOGGER.info("检测到结算流程: %s", match.template_name)
                 return match

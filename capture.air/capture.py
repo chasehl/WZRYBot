@@ -1,9 +1,11 @@
 # -*- encoding=utf8 -*-
-__author__ = "wang"
+__author__ = "WZRYBot contributors"
 
 from airtest.core.api import *
 
-auto_setup(__file__)exists(Template(r"tpl1787472129885.png", record_pos=(-0.083, 0.092), resolution=(2800, 1272)))
+auto_setup(__file__)
+
+exists(Template(r"tpl1787472129885.png", record_pos=(-0.083, 0.092), resolution=(2800, 1272)))
 exists(Template(r"tpl1787481376447.png", record_pos=(0.447, -0.898), resolution=(1272, 2800)))
 
 touch(Template(r"tpl1787472080583.png", record_pos=(0.0, 0.13), resolution=(2800, 1272)))

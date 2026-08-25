@@ -17,6 +17,10 @@ class OverlayRecoveryError(RuntimeError):
     """已知遮挡页数量异常或对应动作按钮缺失。"""
 
 
+class HealthSystemDetected(RuntimeError):
+    """检测到健康系统提醒或强制下线，禁止继续自动开局。"""
+
+
 @dataclass(frozen=True)
 class OverlayRule:
     """probe 负责确认页面，action 负责点击；两者可为同一模板。"""
@@ -30,6 +34,10 @@ class OverlayResolver:
     """在所有业务步骤之前按安全优先级处理任意数量的已知弹窗。"""
 
     GENERIC_CLOSE_PROBE = "popup_close_generic"
+    TERMINAL_PROBES: Tuple[str, ...] = (
+        "health_system_reminder",
+        "health_system_forced",
+    )
 
     RULES: Tuple[OverlayRule, ...] = (
         # 中央模态按钮必须先于背景页面的 X，避免点击被遮挡。
@@ -66,6 +74,24 @@ class OverlayResolver:
 
     def probe_names(self) -> Tuple[str, ...]:
         return tuple(rule.probe for rule in self._available_rules())
+
+    def terminal_probe_names(self) -> Tuple[str, ...]:
+        return self.gateway.available_templates(self.TERMINAL_PROBES)
+
+    def raise_if_terminal(self, match: Optional[Match]) -> None:
+        if match is None or match.template_name not in self.TERMINAL_PROBES:
+            return
+        screenshot = self.gateway.save_diagnostic_screenshot(
+            f"terminal_{match.template_name}"
+        )
+        LOGGER.error(
+            "检测到健康系统终止页面: %s，现场截图=%s",
+            match.template_name,
+            screenshot,
+        )
+        raise HealthSystemDetected(
+            f"检测到健康系统页面 {match.template_name}；现场截图: {screenshot}"
+        )
 
     def _rule_for(self, template_name: str) -> OverlayRule:
         for rule in self.RULES:
@@ -135,6 +161,7 @@ class OverlayResolver:
         template_names: Iterable[str],
         timeout: float,
         allow_back_fallback: bool = False,
+        handle_overlays: bool = True,
     ) -> Match:
         """等待业务目标，同时循环清理数量不固定的已知遮挡页。"""
 
@@ -145,8 +172,13 @@ class OverlayResolver:
         allow_generic_close = allow_back_fallback or bool(
             {"battle", "start_match"}.intersection(expected)
         )
-        rules = self._available_rules(include_generic_close=allow_generic_close)
+        rules = (
+            self._available_rules(include_generic_close=allow_generic_close)
+            if handle_overlays
+            else ()
+        )
         probes = tuple(rule.probe for rule in rules)
+        terminal_probes = self.terminal_probe_names()
         fallback_names = (
             self.gateway.available_templates(("new_account_back",))
             if allow_back_fallback
@@ -167,9 +199,10 @@ class OverlayResolver:
 
             # 明确遮挡页优先于业务目标；通用返回键只作为最后兜底。
             match = self.gateway.wait_for_any(
-                probes + expected + fallback_names,
+                terminal_probes + probes + expected + fallback_names,
                 timeout=remaining,
             )
+            self.raise_if_terminal(match)
             if match.template_name in expected:
                 return match
 
@@ -202,7 +235,10 @@ class OverlayResolver:
         """识别一帧；命中遮挡页时处理一次，命中业务目标时直接返回。"""
 
         expected = tuple(template_names)
-        match = self.gateway.find_first(self.probe_names() + expected)
+        match = self.gateway.find_first(
+            self.terminal_probe_names() + self.probe_names() + expected
+        )
+        self.raise_if_terminal(match)
         if match is None:
             return None
         if match.template_name in expected:

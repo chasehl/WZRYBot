@@ -1,114 +1,475 @@
 # WZRYBot
 
-基于 Python、Airtest 和 ADB 的 Android 视觉自动化项目。当前版本可按实机录制模板执行一局，完成后返回房间并退出；尚未开启无人值守循环。
+基于 Python、Airtest 和 ADB 的 Android 视觉自动化脚本，用于自动重复完成
+《王者荣耀》5v5 人机快速模式。脚本不修改游戏客户端、不读取游戏内存、
+不做逆向，仅通过手机截图、图片模板匹配和 ADB 点击推动页面流程。
 
-## 当前已完成
+当前版本已经支持从启动页进入游戏、处理新号常见弹窗、选择人机快速模式、
+开始匹配、确认匹配、尝试选择第一个英雄、等待对局结束、处理多层结算页并
+返回房间循环。
 
-- 模板文件预检与独立阈值
-- ADB/Airtest 连接和应用安装检查
-- 图片识别、一次识图后点击、有界状态等待
-- 页面状态模型与异常优先检测
-- 标准日志与超时现场截图
-- 项目设计和后续状态转移约束
-- 实机单局状态机；可优先选择第一个英雄，无法选择时等待系统自动分配
-- 灰色英雄“确定”只观察不点击；按钮每次重新变亮都会再次点击
-- 同一帧并行识别候选模板，赛前页面默认每 1 秒检查一次
-- 登录阶段可取消非 Wi-Fi 环境下的动态资源自动下载提示
-- 全流程弹窗清理器：支持任意数量的取消、X、下一页和“我知道啦”
-- 支持内容变化的赛事活动页 X，以及可选的“点击屏幕继续”“点击继续”页
-- 已知 X 失败时，在安全阶段使用仅限右上区域的多尺度通用 X 兜底
-- 新号“开局送英雄”页面识别后安全返回
-- 快速模式亮/暗两种外观，并可在难度已出现时跳过重复点击
-- 冷启动时优先识别“开始游戏”，不扫描全部流程模板
-- 登录清场阶段支持连续返回；识别到大厅“对战”后立即禁用通用返回
+> [!WARNING]
+> 自动化操作可能违反游戏服务条款并导致账号处罚。请只在你有权控制的设备
+> 和测试账号上使用，并自行承担账号风险。本项目不会绕过健康系统，也不会
+> 自动切换账号。
 
-## 当前目录
+## 功能概览
 
-```text
-WZRYBot/
-├── main.py
-├── config.py
-├── PROJECT_DESIGN.md
-├── capture.air/
-├── requirements.txt
-├── bot/
-│   ├── airtest_gateway.py
-│   ├── logging_config.py
-│   ├── state_detector.py
-│   └── states.py
-├── images/
-├── logs/
-└── reports/
+- 纯图片识别，不依赖业务固定坐标
+- 采用有界状态机，根据实际页面决定下一步
+- 支持5v5人机快速模式的完整单局流程
+- 以“英雄”标签为锚点，尝试点击其下方第一张英雄卡片
+- 区分英雄确定按钮的亮色和灰色状态
+- 处理数量不固定的关闭按钮、返回页、下一页和“我知道啦”弹窗
+- 处理多种“点击屏幕继续”“点击继续”和返回房间结算页
+- 快速模式已选中时可跳过重复点击
+- 局内只检查结算锚点和前台状态，不进行游戏操作
+- 默认最长循环6小时，也可在启动时选择时长
+- 支持安全暂停、继续、查看状态和结束
+- 健康系统页面具有最高优先级，命中后停止循环并关闭游戏
+- 每次运行生成独立日志和循环摘要报告
+- 连续异常达到上限后自动停止并保留诊断截图
+- 为后续“达到18级自动停止”预留扩展接口，目前未启用
+
+## 运行流程
+
+```mermaid
+flowchart LR
+    A[启动游戏] --> B[清理登录与大厅弹窗]
+    B --> C[进入5v5人机快速模式]
+    C --> D[开始匹配]
+    D --> E[确认匹配]
+    E --> F[尝试选择第一个英雄]
+    F --> G[确认英雄或等待自动推进]
+    G --> H[对局中等待]
+    H --> I[逐页处理结算]
+    I --> J[返回房间]
+    J --> C
+    B -.检测到.-> K[健康系统终止]
+    C -.检测到.-> K
+    I -.检测到.-> K
 ```
 
-## 环境准备
+所有等待都有超时边界。脚本不会使用 `sleep(600)` 假设一局固定时长，而是
+定期检查页面；出现结算锚点后立即进入结算流程。
 
-建议使用 Python 3.11 的独立环境。Airtest 1.4.3 固定依赖 `numpy<2.0`，而 Python 3.13 的 NumPy 支持从 2.1 才开始，因此不要使用本机现有的 Python 3.13 安装本项目依赖。
+## 环境要求
 
-当前电脑已经安装 Miniconda，可直接创建环境，无需再下载安装一套 Python：
+推荐环境：
+
+- Windows 10 或 Windows 11
+- Android 手机和可传输数据的 USB 线
+- Python 3.11
+- Airtest 1.4.3
+- ADB（Android Debug Bridge）
+- AirtestIDE，可选，仅用于采集和调试图片模板
+
+如果 PowerShell 提示找不到 `adb`，请安装 Google Android SDK
+Platform-Tools，并把其目录加入系统 `PATH`；也可以使用 AirtestIDE 随附的
+ADB，但仍需保证启动脚本的终端能够执行 `adb devices`。
+
+### 为什么推荐 Python 3.11
+
+本项目固定使用 `airtest==1.4.3`。该版本依赖 `numpy<2.0`，而 Python 3.13
+不能直接使用对应的旧版 NumPy 组合，因此建议创建独立的 Python 3.11 环境，
+不要直接使用本机 Python 3.13 安装依赖。
+
+## 安装
+
+克隆或下载仓库后，进入项目目录：
+
+```powershell
+cd WZRYBot
+```
+
+### 方法一：使用 Conda（推荐）
 
 ```powershell
 conda create -n wzrybot python=3.11 -y
 conda run -n wzrybot python -m pip install -r requirements.txt
 ```
 
-也可以使用普通 Python 3.11 虚拟环境：
+### 方法二：使用 Python 3.11 虚拟环境
 
 ```powershell
-python -m venv .venv
+py -3.11 -m venv .venv
 .venv\Scripts\python -m pip install -r requirements.txt
+```
+
+依赖文件目前只固定 Airtest，Airtest 会安装所需的 Python 依赖：
+
+```text
+airtest==1.4.3
+```
+
+## 开启 USB 调试
+
+不同品牌手机的菜单名称会略有差异，通常按以下步骤操作：
+
+1. 打开手机“设置”中的“关于手机”。
+2. 连续点击“版本号”或“系统版本”约7次，直到提示已进入开发者模式。
+3. 返回设置，打开“系统与更新”或“更多设置”中的“开发者选项”。
+4. 开启“USB 调试”。部分手机还需要开启“USB 调试（安全设置）”。
+5. 用数据线连接电脑，USB 用途选择“文件传输”。
+6. 手机弹出“是否允许 USB 调试”时选择允许；个人电脑可勾选始终允许。
+
+在 PowerShell 中检查连接：
+
+```powershell
 adb devices
 ```
 
-手机需要开启 USB 调试，并在 `adb devices` 中显示为 `device`，不能是 `unauthorized`。
+正常结果类似：
 
-本项目默认使用 `ADBCAP + ADBORI`。这是为了兼容当前这台 Android 15
-手机：Minicap 无法正常安装，JavaCap 返回的画面方向也不正确。
-
-多设备时指定序列号：
-
-```powershell
-$env:WZRY_DEVICE_URI = "Android://127.0.0.1:5037/你的设备序列号?cap_method=ADBCAP&ori_method=ADBORI"
+```text
+List of devices attached
+ABC123456789    device
 ```
 
-默认应用包名为 `com.tencent.tmgp.sgame`。如果渠道包不同：
+如果显示 `unauthorized`，请解锁手机并接受 USB 调试授权；如果列表为空，
+请检查数据线、USB 模式、手机驱动和 ADB 安装。
+
+## AirtestIDE 的用途
+
+AirtestIDE 不是脚本的启动器。正式运行时执行的是 `main.py`，它会导入
+Airtest 并自动连接手机。
+
+AirtestIDE 主要用于：
+
+- 查看手机实时画面
+- 录制一次人工流程
+- 截取按钮或页面锚点模板
+- 调试单张模板的匹配区域和阈值
+
+仓库中的 `capture.air/` 是原始录制参考，生产流程不会自动执行其中的
+`capture.py`。真正的状态机代码位于 `bot/`。
+
+## 图片模板
+
+项目运行依赖 `images/` 中的图片模板。当前模板来自分辨率为
+`2800 × 1272` 的横屏设备。不同分辨率、显示缩放、游戏画质或界面版本可能
+导致匹配失败，这时需要使用目标手机重新采集模板。
+
+采集时应遵循以下原则：
+
+1. 固定手机分辨率、显示缩放、游戏画质和界面语言。
+2. 截取稳定文字或图形，不要包含昵称、倒计时、战绩等动态内容。
+3. 同一按钮存在亮色、灰色、选中和未选中外观时，分别保存模板。
+4. 页面内容会变化时，使用稳定的关闭按钮或标题作为锚点。
+5. 未知弹窗使用“页面锚点 + 动作按钮”的独立规则，不盲点屏幕。
+
+完整模板说明参见 [images/README.md](images/README.md)。
+
+检查必需模板是否齐全：
 
 ```powershell
-$env:WZRY_PACKAGE_NAME = "实际包名"
+conda run -n wzrybot python main.py --validate-only
 ```
 
-## 第一阶段运行
+预检只能确认文件存在，不能证明模板适合当前手机。首次运行仍建议旁观验证。
 
-先按 `images/README.md` 采集模板，然后检查素材：
+## 使用方法
+
+### 1. 识别当前页面
+
+手机已经打开游戏时：
 
 ```powershell
-python main.py --validate-only
+conda run --no-capture-output -n wzrybot python -u main.py --detect
 ```
 
-连接设备、启动游戏并识别当前页面：
+需要先启动游戏再识别时：
 
 ```powershell
-python main.py --launch
+conda run --no-capture-output -n wzrybot python -u main.py --launch --detect
 ```
 
-执行一局并在返回房间后退出：
+### 2. 单局测试
+
+建议先执行单局流程，旁观确认所有点击和结算都正常：
 
 ```powershell
 conda run --no-capture-output -n wzrybot python -u main.py --run-once
 ```
 
-`--no-capture-output` 和 `-u` 用于实时显示日志。进入对局后，程序每隔
-60 秒会输出一次“仍在等待比赛结束”。局内每 5 秒只扫描结算锚点，
-不点击屏幕；发现结算后按实际出现的继续页面逐页处理，不依赖固定顺序。
-胜利首屏使用稳定的“胜利”标题作为锚点，不依赖会变化的英雄手臂背景。
+脚本完成一局并返回房间后退出。单局模式会在当前终端显示完整日志，不会打开
+第二个详细日志窗口。
 
-如果提供可选的 `images/hero_tab.png`，脚本进入选英雄页后会识别左上角
-固定的“英雄”标签，再相对点击其正下方第一张卡片；卡片里的英雄可以任意
-变化。若锚点未命中或选择无效，会自动退回系统分配流程。脚本按按钮
-区域的金色占比区分亮/灰状态；灰色只等待，每次重新变亮都会点击。
+### 3. 交互式循环（推荐）
 
-第一次实机运行请停留在“开始游戏”页面或任何已录制的赛前页面，并在旁边观察。当前缺少网络异常模板和局内锚点，遇到未知页面会超时保存截图后停止，不会盲目点击。
+```powershell
+conda run --no-capture-output -n wzrybot python -u main.py --cli
+```
 
-## 风险提示
+启动后输入最长运行时长，例如：
 
-自动化操作可能违反游戏服务条款并造成账号处罚。请只在你有权控制的设备和测试账号上使用，并自行承担账号风险。
+```text
+6h
+90m
+3600s
+```
+
+直接按回车使用默认值6小时。确认后输入 `start` 或直接按回车开始。
+
+### 4. 直接指定循环时长
+
+```powershell
+# 默认6小时
+conda run --no-capture-output -n wzrybot python -u main.py --loop
+
+# 运行2小时
+conda run --no-capture-output -n wzrybot python -u main.py --loop --duration 2h
+
+# 运行90分钟，最多完成3局
+conda run --no-capture-output -n wzrybot python -u main.py --loop --duration 90m --max-matches 3
+```
+
+首次测试多局循环时，推荐增加 `--max-matches 2`。
+
+## 双窗口控制台
+
+循环模式采用一个 Python 主进程和两个显示窗口，不拆分 Airtest 状态机：
+
+- **WZRYBot 控制台**：显示摘要并接收命令，Airtest 仍在这个 Python 主进程中运行。
+- **WZRYBot 详细日志**：自动打开的 PowerShell 窗口，只通过
+  `Get-Content -Wait` 实时读取本次日志，不执行识图，也不参与命令控制。
+
+主控制窗口示例：
+
+```text
+WZRYBot 控制台
+
+状态：第 3 局 · 对局中
+完成：2 局
+运行：00:24:18 / 06:00:00
+剩余：05:35:42
+暂停：运行中
+停止原因：—
+最近事件：英雄已确定，等待比赛结束
+
+命令：pause | resume | status | stop
+控制>
+```
+
+可用命令：
+
+| 命令 | 简写 | 作用 |
+|---|---|---|
+| `pause` | `p` | 请求安全暂停；正在对局时会在本局完成并返回房间后暂停 |
+| `resume` | `r` | 从房间继续下一局 |
+| `status` | `st` | 立即刷新当前状态 |
+| `stop` | `s` | 请求安全结束；正在对局时会完成当前局后退出 |
+
+暂停时间不计入有效运行时长。第一次按 `Ctrl+C` 等同安全结束；再次按
+`Ctrl+C` 会立即中断。
+
+详细日志窗口的关闭规则：
+
+- 达到运行时长、达到最大局数或安全执行 `stop`：保留10秒后自动关闭。
+- 健康系统、连续异常或启动失败：保持打开，方便查看原因。
+- 手动关闭详细窗口不会影响主脚本。
+
+## 命令行参数
+
+| 参数 | 说明 |
+|---|---|
+| `--validate-only` | 只检查必需图片模板，不连接手机 |
+| `--launch` | 连接后先启动游戏 |
+| `--detect` | 只识别当前页面 |
+| `--detect-timeout 秒数` | 设置页面识别等待时间 |
+| `--run-once` | 执行一局并返回房间后退出 |
+| `--cli` | 交互式选择时长并启用控制台 |
+| `--loop` | 直接进入循环模式 |
+| `--duration 2h` | 设置有效运行时长，支持 `h`、`m`、`s` |
+| `--max-matches 3` | 设置最多完成局数 |
+
+查看程序内置帮助：
+
+```powershell
+python main.py --help
+```
+
+## 多设备和渠道包配置
+
+默认设备 URI：
+
+```text
+Android:///?cap_method=ADBCAP&ori_method=ADBORI
+```
+
+`ADBCAP + ADBORI` 用于兼容当前测试的 Android 15 设备。多台手机同时连接时，
+先运行 `adb devices` 获取序列号，再在当前 PowerShell 会话中设置：
+
+```powershell
+$env:WZRY_DEVICE_URI = "Android://127.0.0.1:5037/你的设备序列号?cap_method=ADBCAP&ori_method=ADBORI"
+```
+
+默认应用包名为 `com.tencent.tmgp.sgame`。渠道包不同时设置：
+
+```powershell
+$env:WZRY_PACKAGE_NAME = "实际包名"
+```
+
+其他可选环境变量：
+
+| 环境变量 | 默认值 | 说明 |
+|---|---:|---|
+| `WZRY_LOOP_HOURS` | `6` | 默认循环小时数 |
+| `WZRY_POLL_INTERVAL` | `1` | 普通页面轮询间隔，单位秒 |
+| `WZRY_GAME_POLL_INTERVAL` | `5` | 局内结算检查间隔，单位秒 |
+| `WZRY_MATCH_WORKERS` | `4` | 同一帧候选模板并行匹配数 |
+| `WZRY_FIND_TIMEOUT` | `0.5` | 单模板匹配超时，单位秒 |
+| `WZRY_MAX_FAILURES` | `3` | 连续单局异常停止阈值 |
+
+环境变量只影响当前 PowerShell 会话，关闭窗口后需要重新设置。
+
+## 健康系统处理
+
+健康系统模板的识别优先级高于普通“确定”、关闭按钮和业务按钮。命中后脚本会：
+
+1. 保存现场截图。
+2. 停止开始新对局。
+3. 结束循环并记录停止原因。
+4. 关闭游戏。
+5. 保留详细日志窗口供人工查看。
+
+脚本不会点击帮助、前往营地等按钮绕过限制，也不会自动换区或换账号。
+不同区服共享健康系统时长的问题应由用户手动处理。
+
+## 日志和报告
+
+每次运行都会尝试创建独立日志：
+
+```text
+logs/wzrybot_YYYYMMDD_HHMMSS_microseconds.log
+```
+
+超时或异常时，现场截图也保存在 `logs/`。循环结束后生成摘要：
+
+```text
+reports/loop_summary_YYYYMMDD_HHMMSS.json
+```
+
+日志、截图和报告默认被 `.gitignore` 排除，不会误上传到 GitHub。
+
+当终端最后只显示：
+
+```text
+ERROR conda.cli.main_run:execute(...): conda run ... failed
+```
+
+这通常只是 Conda 的最后一行汇总。真正原因位于它之前的日志，或本次
+`logs/wzrybot_*.log` 和保留下来的详细日志窗口中。
+
+## 常见问题
+
+### `adb devices` 显示 `unauthorized`
+
+解锁手机，撤销后重新授权 USB 调试。仍无弹窗时可关闭再打开 USB 调试，
+然后重新插拔数据线。
+
+### 脚本启动游戏后不点击按钮
+
+常见原因是模板与当前分辨率、画质、界面版本或按钮状态不同。先执行
+`--detect`，再查看详细日志中的匹配结果；使用 AirtestIDE 从当前手机重新
+采集对应模板，不要通过大幅降低阈值强行匹配。
+
+### “开始游戏”识别很慢
+
+确认 `start_game.png` 只包含稳定按钮区域，并检查手机截图方向是否正确。
+本项目默认使用 `ADBCAP + ADBORI`，兼容性更高但截图速度可能慢于 Minicap。
+
+### 英雄卡片可以变化，怎样选择第一个英雄
+
+`hero_tab.png` 只识别左上角固定的“英雄”标签。命中后脚本根据模板锚点
+向下偏移，点击第一张英雄卡片，因此不依赖具体英雄头像。卡片不可用时会
+等待系统自动选择。
+
+### 英雄确定按钮是灰色
+
+脚本先按形状找到按钮，再判断区域内金色像素比例。灰色按钮只观察不点击；
+按钮重新变亮时会再次点击。页面被队友操作或倒计时自动推进后，脚本继续
+进入局内等待。
+
+### 结算页没有继续
+
+结算页背景会随英雄和奖励变化，模板应尽量只截取稳定文字或标题。检查
+`result_victory_title.png`、`result_continue_*.png` 和 `back_room.png` 是否
+适配当前界面，并查看超时现场截图。
+
+### 出现新的弹窗或新的 X
+
+完全未知的页面不能保证只凭“像 X”就安全关闭，因为相同图形可能属于业务
+页面。建议从现场截图采集稳定页面锚点和目标按钮，在 `config.py` 中登记模板，
+再在 `OverlayResolver` 中增加受限规则。
+
+### 详细日志 PowerShell 窗口没有打开
+
+确认正在使用 Windows PowerShell/终端运行 `--cli` 或 `--loop`，并检查
+`logs/` 是否可写。`--run-once` 本来就只在当前终端显示日志。
+
+## 项目结构
+
+```text
+WZRYBot/
+├── main.py                    # 程序入口和命令行参数
+├── config.py                  # 设备、超时和模板配置
+├── requirements.txt
+├── README.md
+├── PROJECT_DESIGN.md          # 状态机和恢复策略设计
+├── bot/
+│   ├── airtest_gateway.py     # ADB/Airtest、截图、匹配和点击封装
+│   ├── cli_control.py         # 主控制面板和日志事件映射
+│   ├── detail_log_window.py   # 详细 PowerShell 日志窗口
+│   ├── logging_config.py      # 独立文件日志和终端日志分流
+│   ├── loop_runner.py         # 多局循环、时长、暂停和报告
+│   ├── overlay_resolver.py    # 弹窗与健康系统优先处理
+│   ├── state_detector.py      # 当前页面识别
+│   ├── state_machine.py       # 单局状态机
+│   └── states.py              # 状态定义
+├── capture.air/               # AirtestIDE 原始录制参考
+├── images/                    # 正式运行使用的图片模板
+├── logs/                      # 运行日志和异常截图，内容不提交
+├── reports/                   # 循环摘要，内容不提交
+└── tests/                     # 单元测试
+```
+
+更详细的设计说明参见 [PROJECT_DESIGN.md](PROJECT_DESIGN.md)。
+
+## 测试
+
+不连接手机即可运行单元测试：
+
+```powershell
+conda run -n wzrybot python -m unittest discover -s tests -v
+```
+
+当前测试覆盖模板并行识别、亮/灰按钮判断、相对锚点点击、弹窗优先级、
+健康系统终止、英雄选择、结算恢复、循环时长、安全暂停、双窗口日志和主控制
+面板等关键行为。
+
+仓库同时提供 `.github/workflows/tests.yml`。推送或提交 Pull Request 时，
+GitHub Actions 会在 Windows + Python 3.11 环境运行测试和模板预检。
+
+## 当前边界和后续计划
+
+当前未实现：
+
+- 读取账号等级并在18级自动停止
+- 自动登录或自动切换账号/区服
+- 绕过健康系统或强制下线
+- 局内英雄操作
+- 对所有未来未知弹窗进行无条件通用点击
+- 网络断线页面的完整自动恢复
+
+建议后续按实际现场截图逐项扩展网络重连、强制下线页面和更稳定的局内锚点。
+目标等级检测可通过 `LoopRunner` 已预留的 `goal_check` 回调接入。
+
+## 参考
+
+项目早期方案参考了
+[hxworm/WZRY_AirtestIDE](https://github.com/hxworm/WZRY_AirtestIDE) 的纯视觉
+Airtest 自动化思路，并在此基础上重新组织为模块化、有界状态机、有限恢复和
+双窗口循环控制结构。
+
+本项目与腾讯、天美工作室群、王者荣耀及 Airtest 官方无隶属或授权关系。

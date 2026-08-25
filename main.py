@@ -1,15 +1,25 @@
-"""项目入口：素材预检、页面诊断和可控的单局流程。"""
+"""项目入口：交互式控制台、循环运行、单局测试和页面诊断。"""
 
 from __future__ import annotations
 
 import argparse
 import logging
+import signal
 import sys
 from pathlib import Path
 from typing import Sequence
 
 from bot.airtest_gateway import AirtestGateway, RuntimeDependencyError, TemplateRegistry
-from bot.logging_config import configure_logging
+from bot.cli_control import (
+    CommandListener,
+    ProgressLogHandler,
+    is_interactive_stdin,
+    prompt_duration,
+    wait_for_start,
+)
+from bot.detail_log_window import DetailLogWindow
+from bot.logging_config import configure_logging, mute_console_logging
+from bot.loop_runner import LoopRunner, RunControl, parse_duration, save_summary
 from bot.state_detector import StateDetector
 from bot.state_machine import SingleMatchRunner
 from config import TEMPLATES, load_config
@@ -19,7 +29,7 @@ LOGGER = logging.getLogger(__name__)
 
 
 def build_parser() -> argparse.ArgumentParser:
-    parser = argparse.ArgumentParser(description="WZRYBot 页面诊断与单局运行入口")
+    parser = argparse.ArgumentParser(description="WZRYBot 交互控制与自动循环入口")
     parser.add_argument(
         "--validate-only",
         action="store_true",
@@ -34,6 +44,32 @@ def build_parser() -> argparse.ArgumentParser:
         "--run-once",
         action="store_true",
         help="启动游戏并执行一局，完成后返回房间并退出",
+    )
+    parser.add_argument(
+        "--loop",
+        action="store_true",
+        help="循环执行对局；默认最长运行6小时",
+    )
+    parser.add_argument(
+        "--cli",
+        action="store_true",
+        help="启动交互式控制台，可选择时长并暂停/继续/结束",
+    )
+    parser.add_argument(
+        "--duration",
+        default=None,
+        help="循环有效运行时长，例如 6h、90m；无单位时按小时",
+    )
+    parser.add_argument(
+        "--max-matches",
+        type=int,
+        default=None,
+        help="可选安全上限：最多完成多少局",
+    )
+    parser.add_argument(
+        "--detect",
+        action="store_true",
+        help="只识别当前页面，不执行对局",
     )
     parser.add_argument(
         "--detect-timeout",
@@ -51,7 +87,20 @@ def format_missing(paths: Sequence[Path]) -> str:
 def run(argv: Sequence[str] | None = None) -> int:
     args = build_parser().parse_args(argv)
     config = load_config()
-    configure_logging(config.logs_dir)
+
+    explicit_action = any(
+        (
+            args.validate_only,
+            args.launch,
+            args.run_once,
+            args.loop,
+            args.cli,
+            args.detect,
+        )
+    )
+    interactive = args.cli or (not explicit_action and is_interactive_stdin())
+    loop_mode = args.loop or interactive
+    log_file = configure_logging(config.logs_dir, control_mode=loop_mode)
     registry = TemplateRegistry(config.images_dir, TEMPLATES)
 
     missing = registry.missing_required()
@@ -63,18 +112,107 @@ def run(argv: Sequence[str] | None = None) -> int:
         LOGGER.info("图片素材检查通过，共 %d 个模板", len(TEMPLATES))
         return 0
 
+    duration_seconds = 0.0
+    if loop_mode:
+        if args.max_matches is not None and args.max_matches <= 0:
+            LOGGER.error("--max-matches 必须大于0")
+            return 2
+        try:
+            if interactive and args.duration is None:
+                duration_seconds = prompt_duration(config.default_loop_hours)
+            else:
+                duration_seconds = parse_duration(
+                    args.duration or f"{config.default_loop_hours:g}h"
+                )
+        except ValueError as exc:
+            LOGGER.error("运行时长无效: %s", exc)
+            return 2
+        if interactive:
+            try:
+                wait_for_start()
+            except KeyboardInterrupt:
+                LOGGER.info("已取消启动")
+                return 0
+
     gateway = AirtestGateway(config, registry)
+    should_stop_app = False
+    control: RunControl | None = None
+    progress_handler: ProgressLogHandler | None = None
+    detail_window: DetailLogWindow | None = None
+    command_listener: CommandListener | None = None
+    close_detail_normally = False
+
+    if loop_mode:
+        control = RunControl()
+        progress_handler = ProgressLogHandler(control)
+        logging.getLogger().addHandler(progress_handler)
+        detail_window = DetailLogWindow.open(log_file)
+        control.update_progress(phase="连接设备", event="正在连接手机")
+        if is_interactive_stdin():
+            mute_console_logging()
+            command_listener = CommandListener(control, duration_seconds)
+            command_listener.start()
+
     try:
         gateway.connect()
         gateway.ensure_app_installed()
+        if control is not None:
+            control.update_progress(phase="启动游戏", event="手机连接成功")
         fresh_launch = False
-        if (args.launch or args.run_once) and not gateway.is_app_foreground():
+        if (args.launch or args.run_once or loop_mode) and not gateway.is_app_foreground():
             gateway.start_app()
             fresh_launch = True
 
         if args.run_once:
             SingleMatchRunner(gateway).run(fresh_launch=fresh_launch)
             return 0
+
+        if loop_mode:
+            should_stop_app = True
+            assert control is not None
+
+            interrupt_count = 0
+            previous_sigint = signal.getsignal(signal.SIGINT)
+
+            def handle_sigint(signum: int, frame: object) -> None:
+                del signum, frame
+                nonlocal interrupt_count
+                interrupt_count += 1
+                if interrupt_count == 1:
+                    control.request_stop()
+                    LOGGER.warning(
+                        "已请求安全结束；当前局完成后退出。再次 Ctrl+C 将立即中断"
+                    )
+                    return
+                raise KeyboardInterrupt
+
+            signal.signal(signal.SIGINT, handle_sigint)
+            try:
+                summary = LoopRunner(
+                    gateway,
+                    control,
+                    duration_seconds,
+                    max_matches=args.max_matches,
+                    goal_check=None,  # 预留等级18等后续目标检测
+                ).run(fresh_launch=fresh_launch)
+            finally:
+                signal.signal(signal.SIGINT, previous_sigint)
+
+            report = save_summary(summary, config.reports_dir)
+            LOGGER.info(
+                "循环结束：原因=%s，完成=%d局，有效运行=%.0f秒，报告=%s",
+                summary.stop_reason,
+                summary.completed_matches,
+                summary.active_seconds,
+                report,
+            )
+            close_detail_normally = summary.stop_reason in {
+                "达到运行时长",
+                "达到最大局数",
+                "用户结束",
+                "达到目标条件",
+            }
+            return 1 if summary.stop_reason == "连续异常" else 0
 
         timeout = args.detect_timeout or config.detect_timeout
         detection = StateDetector(gateway).wait_until_recognized(timeout)
@@ -87,10 +225,40 @@ def run(argv: Sequence[str] | None = None) -> int:
         return 0
     except (RuntimeDependencyError, OSError, RuntimeError) as exc:
         LOGGER.error("启动检查失败: %s", exc)
+        if control is not None and not control.snapshot(duration_seconds).finished:
+            control.mark_finished("异常停止", str(exc))
         return 1
     except KeyboardInterrupt:
-        LOGGER.warning("用户已停止程序")
+        LOGGER.warning("用户已立即停止程序")
+        if control is not None and not control.snapshot(duration_seconds).finished:
+            control.mark_finished("用户立即停止")
+        close_detail_normally = loop_mode
         return 130
+    finally:
+        if should_stop_app:
+            try:
+                gateway.stop_app()
+                LOGGER.info("游戏已关闭")
+            except Exception:
+                close_detail_normally = False
+                LOGGER.exception("关闭游戏失败")
+        if command_listener is not None:
+            command_listener.join(timeout=1.0)
+        if detail_window is not None:
+            if close_detail_normally:
+                detail_window.close_after(10.0)
+            else:
+                stop_reason = (
+                    control.snapshot(duration_seconds).stop_reason
+                    if control is not None
+                    else ""
+                )
+                if stop_reason == "健康系统终止":
+                    LOGGER.warning("健康系统终止，详细日志窗口保持打开")
+                else:
+                    LOGGER.warning("异常结束，详细日志窗口保持打开以便排查")
+        if progress_handler is not None:
+            logging.getLogger().removeHandler(progress_handler)
 
 
 if __name__ == "__main__":

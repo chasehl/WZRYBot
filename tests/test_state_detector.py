@@ -19,6 +19,20 @@ class FakeGateway:
 
 
 class StateDetectorTests(unittest.TestCase):
+    def test_health_system_has_highest_priority(self) -> None:
+        gateway = FakeGateway(
+            {
+                "health_system_reminder": (100, 200),
+                "resource_download_cancel": (30, 40),
+                "start_game": (10, 20),
+            }
+        )
+
+        detection = StateDetector(gateway).detect_once()
+
+        self.assertEqual(BotState.HEALTH_SYSTEM, detection.state)
+        self.assertEqual("health_system_reminder", detection.template_name)
+
     def test_popup_has_priority_over_normal_page(self) -> None:
         gateway = FakeGateway(
             {"start_game": (10, 20), "resource_download_cancel": (30, 40)}

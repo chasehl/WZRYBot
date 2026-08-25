@@ -99,7 +99,8 @@ class MultiScaleRegionTemplate:
         if best_score < self.threshold:
             return None
         LOGGER.info(
-            "通用右上角 X 命中，置信度=%.3f，坐标=%s",
+            "多尺度区域模板 %s 命中，置信度=%.3f，坐标=%s",
+            self.path.name,
             best_score,
             best_position,
         )

@@ -17,6 +17,8 @@ class ConfigTests(unittest.TestCase):
             config.device_uri,
         )
         self.assertEqual(0.5, config.single_find_timeout)
+        self.assertEqual(6.0, config.default_loop_hours)
+        self.assertEqual(3, config.max_consecutive_failures)
 
     def test_device_uri_can_still_be_overridden(self) -> None:
         custom_uri = (

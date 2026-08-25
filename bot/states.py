@@ -16,6 +16,7 @@ class BotState(str, Enum):
     HERO_SELECTION = "英雄选择"
     IN_GAME = "游戏中"
     RESULT = "结算页"
+    HEALTH_SYSTEM = "健康系统"
     POPUP = "普通弹窗"
     ERROR = "异常页"
     UNKNOWN = "未知页面"
@@ -31,6 +32,7 @@ class StateProbe:
 
 # 越需要抢占正常流程的状态越靠前。异常页必须先于所有普通页面判断。
 STATE_PROBES: Tuple[StateProbe, ...] = (
+    StateProbe(BotState.HEALTH_SYSTEM, "health_system_reminder"),
     StateProbe(BotState.POPUP, "resource_download_cancel"),
     StateProbe(BotState.POPUP, "lobby_screen_continue"),
     StateProbe(BotState.POPUP, "lobby_click_continue"),

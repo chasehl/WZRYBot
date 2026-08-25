@@ -51,11 +51,28 @@ class BotConfig:
     hero_auto_select_timeout: float = 180.0
     game_timeout: float = 30.0 * 60.0
     result_timeout: float = 180.0
+    default_loop_hours: float = 6.0
+    max_consecutive_failures: int = 3
     max_recovery_attempts: int = 3
     max_overlay_actions: int = 30
 
 
 TEMPLATES: Tuple[TemplateSpec, ...] = (
+    # 健康系统属于终止状态，必须先于所有普通“确定/关闭”弹窗识别。
+    TemplateSpec(
+        "health_system_reminder",
+        "health_system_reminder.png",
+        threshold=0.80,
+        required=True,
+        scales=(0.90, 1.00, 1.10, 1.14, 1.18, 1.25),
+        search_region=(0.25, 0.15, 0.80, 0.45),
+    ),
+    TemplateSpec(
+        "health_system_forced",
+        "health_system_forced.png",
+        0.84,
+        False,
+    ),
     TemplateSpec("start_game", "start_game.png", 0.86, True, (0.0, 0.13), (2800, 1272)),
     TemplateSpec("resource_download_cancel", "resource_download_cancel.png", 0.88, True, (-0.083, 0.092), (2800, 1272)),
     TemplateSpec("popup_close", "popup_close.png", 0.90, True, (0.346, -0.165), (2800, 1272)),
@@ -144,6 +161,8 @@ def load_config() -> BotConfig:
         game_poll_interval=float(os.getenv("WZRY_GAME_POLL_INTERVAL", "5")),
         parallel_match_workers=int(os.getenv("WZRY_MATCH_WORKERS", "4")),
         single_find_timeout=float(os.getenv("WZRY_FIND_TIMEOUT", "0.5")),
+        default_loop_hours=float(os.getenv("WZRY_LOOP_HOURS", "6")),
+        max_consecutive_failures=int(os.getenv("WZRY_MAX_FAILURES", "3")),
     )
 
 

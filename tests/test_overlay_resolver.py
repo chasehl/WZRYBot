@@ -5,7 +5,7 @@ from dataclasses import dataclass
 from typing import Iterable, Optional, Sequence
 
 from bot.airtest_gateway import Match
-from bot.overlay_resolver import OverlayResolver
+from bot.overlay_resolver import HealthSystemDetected, OverlayResolver
 
 
 @dataclass
@@ -79,6 +79,20 @@ class FakeGateway:
 
 
 class OverlayResolverTests(unittest.TestCase):
+    def test_health_system_preempts_overlays_and_business_target(self) -> None:
+        gateway = FakeGateway(("health_system_reminder",))
+        gateway.test_case = self
+        resolver = OverlayResolver(gateway)  # type: ignore[arg-type]
+
+        with self.assertRaises(HealthSystemDetected):
+            resolver.wait_for_target(("battle",), timeout=10.0)
+
+        self.assertEqual([], gateway.clicked)
+        self.assertEqual(
+            "health_system_reminder",
+            gateway.wait_candidates[0][0],
+        )
+
     def test_handles_unbounded_order_until_business_target_appears(self) -> None:
         gateway = FakeGateway(
             (

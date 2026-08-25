@@ -235,7 +235,15 @@ class SingleMatchRunnerTests(unittest.TestCase):
 
         SingleMatchRunner(gateway).run(fresh_launch=True)
 
-        self.assertEqual(("start_game", "battle"), gateway.wait_candidates[0])
+        self.assertEqual(
+            (
+                "health_system_reminder",
+                "health_system_forced",
+                "start_game",
+                "battle",
+            ),
+            gateway.wait_candidates[0],
+        )
         mode_wait = next(
             candidates
             for candidates in gateway.wait_candidates
