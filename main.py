@@ -4,8 +4,10 @@ from __future__ import annotations
 
 import argparse
 import logging
+import os
 import signal
 import sys
+from dataclasses import replace
 from pathlib import Path
 from typing import Sequence
 
@@ -20,9 +22,10 @@ from bot.cli_control import (
 from bot.detail_log_window import DetailLogWindow
 from bot.logging_config import configure_logging, mute_console_logging
 from bot.loop_runner import LoopRunner, RunControl, parse_duration, save_summary
+from bot.mumu_runtime import MuMuRuntime
 from bot.state_detector import StateDetector
 from bot.state_machine import SingleMatchRunner
-from config import TEMPLATES, load_config
+from config import load_config, templates_for_profile
 
 
 LOGGER = logging.getLogger(__name__)
@@ -31,9 +34,36 @@ LOGGER = logging.getLogger(__name__)
 def build_parser() -> argparse.ArgumentParser:
     parser = argparse.ArgumentParser(description="WZRYBot 交互控制与自动循环入口")
     parser.add_argument(
+        "--profile",
+        choices=("phone", "mumu"),
+        default=os.getenv("WZRY_PROFILE", "mumu"),
+        help="运行设备：mumu=MuMu模拟器（默认），phone=USB手机",
+    )
+    parser.add_argument(
+        "--mumu-index",
+        type=int,
+        default=0,
+        help="MuMu多开实例编号，默认0",
+    )
+    parser.add_argument(
+        "--mumu-cli",
+        default=None,
+        help="可选：mumu-cli.exe 的完整路径",
+    )
+    parser.add_argument(
+        "--keep-emulator-open",
+        action="store_true",
+        help="程序结束时保留本次自动启动的MuMu实例",
+    )
+    parser.add_argument(
+        "--check-device",
+        action="store_true",
+        help="检查设备、ADB和游戏安装状态后退出，不执行页面操作",
+    )
+    parser.add_argument(
         "--validate-only",
         action="store_true",
-        help="只检查图片素材，不连接手机",
+        help="只检查当前设备配置的图片素材，不连接设备",
     )
     parser.add_argument(
         "--launch",
@@ -85,12 +115,16 @@ def format_missing(paths: Sequence[Path]) -> str:
 
 
 def run(argv: Sequence[str] | None = None) -> int:
-    args = build_parser().parse_args(argv)
-    config = load_config()
+    parser = build_parser()
+    args = parser.parse_args(argv)
+    if args.mumu_index < 0:
+        parser.error("--mumu-index 不能小于0")
+    config = load_config(args.profile, args.mumu_index)
 
     explicit_action = any(
         (
             args.validate_only,
+            args.check_device,
             args.launch,
             args.run_once,
             args.loop,
@@ -101,15 +135,16 @@ def run(argv: Sequence[str] | None = None) -> int:
     interactive = args.cli or (not explicit_action and is_interactive_stdin())
     loop_mode = args.loop or interactive
     log_file = configure_logging(config.logs_dir, control_mode=loop_mode)
-    registry = TemplateRegistry(config.images_dir, TEMPLATES)
+    template_specs = templates_for_profile(config.runtime_profile)
+    registry = TemplateRegistry(config.images_dir, template_specs)
 
     missing = registry.missing_required()
     if missing:
         LOGGER.error("缺少 %d 个图片模板:\n%s", len(missing), format_missing(missing))
-        LOGGER.error("请先按 images/README.md 在同一台目标手机上采集模板")
+        LOGGER.error("请先按 %s 中的说明补齐模板", config.images_dir / "README.md")
         return 2
     if args.validate_only:
-        LOGGER.info("图片素材检查通过，共 %d 个模板", len(TEMPLATES))
+        LOGGER.info("图片素材检查通过，共 %d 个模板", len(template_specs))
         return 0
 
     duration_seconds = 0.0
@@ -134,7 +169,8 @@ def run(argv: Sequence[str] | None = None) -> int:
                 LOGGER.info("已取消启动")
                 return 0
 
-    gateway = AirtestGateway(config, registry)
+    gateway: AirtestGateway | None = None
+    mumu_runtime: MuMuRuntime | None = None
     should_stop_app = False
     control: RunControl | None = None
     progress_handler: ProgressLogHandler | None = None
@@ -147,17 +183,49 @@ def run(argv: Sequence[str] | None = None) -> int:
         progress_handler = ProgressLogHandler(control)
         logging.getLogger().addHandler(progress_handler)
         detail_window = DetailLogWindow.open(log_file)
-        control.update_progress(phase="连接设备", event="正在连接手机")
+        if config.runtime_profile == "mumu":
+            control.update_progress(phase="启动模拟器", event="正在连接MuMu模拟器")
+        else:
+            control.update_progress(phase="连接设备", event="正在连接手机")
         if is_interactive_stdin():
             mute_console_logging()
             command_listener = CommandListener(control, duration_seconds)
             command_listener.start()
 
     try:
+        if config.runtime_profile == "mumu":
+            mumu_runtime = MuMuRuntime.discover(
+                vm_index=args.mumu_index,
+                explicit_path=args.mumu_cli,
+            )
+            device_uri = mumu_runtime.ensure_started()
+            # 显式设备地址仍具有最高优先级，便于排查特殊ADB环境。
+            if "WZRY_DEVICE_URI" not in os.environ:
+                config = replace(config, device_uri=device_uri)
+            LOGGER.info(
+                "MuMu运行配置就绪：实例=%d，设备=%s",
+                args.mumu_index,
+                config.device_uri,
+            )
+
+        gateway = AirtestGateway(config, registry)
         gateway.connect()
         gateway.ensure_app_installed()
         if control is not None:
-            control.update_progress(phase="启动游戏", event="手机连接成功")
+            device_name = "MuMu模拟器" if config.runtime_profile == "mumu" else "手机"
+            control.update_progress(phase="启动游戏", event=f"{device_name}连接成功")
+
+        if args.check_device:
+            display = gateway.display_info()
+            LOGGER.info(
+                "设备检查通过：配置=%s，游戏包=%s，前台=%s，显示=%s",
+                config.runtime_profile,
+                config.package_name,
+                gateway.top_activity() or "无",
+                display,
+            )
+            return 0
+
         fresh_launch = False
         if (args.launch or args.run_once or loop_mode) and not gateway.is_app_foreground():
             gateway.start_app()
@@ -235,7 +303,7 @@ def run(argv: Sequence[str] | None = None) -> int:
         close_detail_normally = loop_mode
         return 130
     finally:
-        if should_stop_app:
+        if should_stop_app and gateway is not None:
             try:
                 gateway.stop_app()
                 LOGGER.info("游戏已关闭")
@@ -259,6 +327,11 @@ def run(argv: Sequence[str] | None = None) -> int:
                     LOGGER.warning("异常结束，详细日志窗口保持打开以便排查")
         if progress_handler is not None:
             logging.getLogger().removeHandler(progress_handler)
+        if mumu_runtime is not None and not args.keep_emulator_open:
+            try:
+                mumu_runtime.shutdown_if_started_here()
+            except Exception:
+                LOGGER.exception("关闭MuMu模拟器失败")
 
 
 if __name__ == "__main__":

@@ -252,6 +252,17 @@ class SingleMatchRunnerTests(unittest.TestCase):
         self.assertNotIn("new_account_back", mode_wait)
         self.assertEqual([], gateway.waits)
 
+    def test_room_resume_never_uses_login_back_fallback(self) -> None:
+        gateway = FakeGateway(("start_match",))
+        gateway.test_case = self
+
+        room = SingleMatchRunner(gateway)._navigate_to_room(fresh_launch=False)
+
+        self.assertEqual("start_match", room.template_name)
+        self.assertNotIn("new_account_back", gateway.wait_candidates[0])
+        self.assertEqual([], gateway.clicked)
+        self.assertEqual([], gateway.waits)
+
     def test_resumes_from_alternate_victory_result(self) -> None:
         gateway = FakeGateway(
             (

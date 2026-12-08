@@ -89,10 +89,14 @@ class SingleMatchRunner:
             initial_candidates = self.NAVIGATION + self.gateway.available_templates(
                 ("quick_mode_alt",)
             )
+            # 非首次启动通常表示上一局已经安全返回房间。房间 UI 在结算
+            # 动画结束后还会短暂刷新，此时不能把左上角的通用返回图标当作
+            # “新号引导页”处理，否则会依次误入战队、个人主页等页面。
+            # 连续返回只允许在首次启动且点击“开始游戏”后的登录清理阶段。
             current = self._wait_with_popup(
                 initial_candidates,
                 self.config.launch_timeout,
-                allow_back_fallback=True,
+                allow_back_fallback=False,
             )
         index = (
             self.NAVIGATION.index("quick_mode")
@@ -142,7 +146,7 @@ class SingleMatchRunner:
 
         optional_hero = self.gateway.available_templates(("hero_first",))
         if optional_hero:
-            LOGGER.info("英雄选择页将按“英雄”标签相对点击第一张卡片")
+            LOGGER.info("已启用“英雄”标签锚点策略，等待英雄选择页")
         else:
             LOGGER.info("未提供 hero_tab.png，等待系统自动选择英雄")
 
@@ -157,6 +161,8 @@ class SingleMatchRunner:
         last_bright_click_at = None
         missing_selection_frames = 0
         bright_retry_interval = 2.0
+        hero_clicked = False
+        hero_anchor_miss_logged = False
 
         while True:
             expected = (
@@ -169,11 +175,25 @@ class SingleMatchRunner:
 
             if match is not None and match.template_name == "hero_first":
                 self.gateway.click_match(match)
+                hero_clicked = True
                 LOGGER.info("已点击“英雄”标签下方第一张英雄卡片")
                 # 只尝试一次；若英雄不可用，则继续等待系统自动选择。
                 hero_candidates = ()
                 self.gateway.pause(min(0.8, max(0.0, overall_deadline - now)))
                 continue
+
+            if (
+                optional_hero
+                and not hero_clicked
+                and not hero_anchor_miss_logged
+                and match is not None
+                and match.template_name in {"hero_confirm", "hero_confirm_any"}
+            ):
+                LOGGER.warning(
+                    "已进入英雄确认阶段，但未命中“英雄”标签，"
+                    "本局等待系统自动选择"
+                )
+                hero_anchor_miss_logged = True
 
             if match is not None and match.template_name == "hero_confirm":
                 if not observed_confirm:

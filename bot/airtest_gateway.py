@@ -328,7 +328,8 @@ class AirtestGateway:
             )
         except IndexError as exc:
             raise RuntimeError(
-                "没有检测到 ADB 手机。请连接 USB、解锁手机，并确认已允许 USB 调试"
+                "没有检测到 ADB 设备。手机模式请检查USB调试；"
+                "MuMu模式请确认模拟器实例能够正常启动"
             ) from exc
         # Airtest 默认会为每一次模板匹配输出 DEBUG 明细。业务日志已经记录
         # 命中和点击结果，关闭底层刷屏可显著减少长局日志体积。
@@ -349,6 +350,12 @@ class AirtestGateway:
     def ensure_app_installed(self) -> None:
         self._require_connection()
         self._device.check_app(self.config.package_name)
+
+    def display_info(self) -> dict[str, object]:
+        """返回Airtest读取到的屏幕信息，用于非破坏性的连接检查。"""
+
+        self._require_connection()
+        return dict(self._device.get_display_info())
 
     def has_template(self, template_name: str) -> bool:
         """可选模板存在时才加入运行时识别候选。"""
@@ -385,7 +392,7 @@ class AirtestGateway:
         self._require_connection()
         screen = self._device.snapshot()
         if screen is None:
-            LOGGER.warning("手机截图为空，可能尚未解锁")
+            LOGGER.warning("设备截图为空，手机可能尚未解锁或模拟器尚未就绪")
             return None
         position = self.registry.get(template_name).match_in(screen)
         if not position:
@@ -406,7 +413,7 @@ class AirtestGateway:
         names = tuple(template_names)
         screen = self._device.snapshot()
         if screen is None:
-            LOGGER.warning("手机截图为空，可能尚未解锁")
+            LOGGER.warning("设备截图为空，手机可能尚未解锁或模拟器尚未就绪")
             return None
 
         if len(names) == 1:
@@ -487,9 +494,15 @@ class AirtestGateway:
                 )
             self.pause(min(interval, remaining))
 
-    def save_diagnostic_screenshot(self, reason: str) -> Path:
+    def save_diagnostic_screenshot(self, reason: str) -> Optional[Path]:
+        """尽力保存现场；ADB失联时不能用二次异常覆盖原始错误。"""
+
         self._require_connection()
         timestamp = datetime.now().strftime("%Y%m%d_%H%M%S")
         target = self.config.logs_dir / f"{timestamp}_{reason}.png"
-        self._api.snapshot(filename=str(target), msg=reason, quality=90)
+        try:
+            self._api.snapshot(filename=str(target), msg=reason, quality=90)
+        except Exception:
+            LOGGER.exception("保存诊断截图失败，原因=%s", reason)
+            return None
         return target

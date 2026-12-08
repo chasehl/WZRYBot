@@ -3,7 +3,7 @@
 from __future__ import annotations
 
 import os
-from dataclasses import dataclass
+from dataclasses import dataclass, replace
 from pathlib import Path
 from typing import Dict, Iterable, Optional, Tuple
 
@@ -40,6 +40,7 @@ class BotConfig:
     reports_dir: Path
     device_uri: str
     package_name: str
+    runtime_profile: str = "mumu"
     poll_interval: float = 1.0
     game_poll_interval: float = 5.0
     parallel_match_workers: int = 4
@@ -142,21 +143,71 @@ TEMPLATES: Tuple[TemplateSpec, ...] = (
 )
 
 
-def load_config() -> BotConfig:
+MUMU_NATIVE_TEMPLATE_NAMES = frozenset(
+    {
+        "ai_mode",
+        "bronze_difficulty",
+        "hero_first",
+        "hero_selection_anchor",
+        "result_victory_title",
+        "result_continue_1",
+    }
+)
+
+
+def templates_for_profile(profile: str) -> Tuple[TemplateSpec, ...]:
+    """为目标设备返回模板参数；MuMu原生截图使用1920x1092参考尺寸。"""
+
+    if profile == "phone":
+        return TEMPLATES
+    if profile != "mumu":
+        raise ValueError(f"未知设备配置: {profile}")
+    return tuple(
+        replace(spec, resolution=(1920, 1092), record_pos=None)
+        if spec.name in MUMU_NATIVE_TEMPLATE_NAMES
+        else spec
+        for spec in TEMPLATES
+    )
+
+
+def load_config(profile: str = "mumu", mumu_index: int = 0) -> BotConfig:
     """从默认值和环境变量构造配置。"""
+
+    if profile not in {"phone", "mumu"}:
+        raise ValueError(f"未知设备配置: {profile}")
+    if mumu_index < 0:
+        raise ValueError("MuMu实例编号不能小于0")
+
+    if profile == "mumu":
+        images_dir = PROJECT_ROOT / "images_mumu"
+        logs_dir = PROJECT_ROOT / "logs" / "mumu"
+        reports_dir = PROJECT_ROOT / "reports" / "mumu"
+        # MuMu 12 第一个实例的默认端口。main.py 启动模拟器后会从
+        # mumu-cli 的实时信息中读取实际端口并覆盖此值。
+        default_device_uri = (
+            "Android://127.0.0.1:5037/"
+            f"127.0.0.1:{16384 + mumu_index * 32}"
+            "?cap_method=ADBCAP&ori_method=ADBORI"
+        )
+    else:
+        images_dir = PROJECT_ROOT / "images"
+        logs_dir = PROJECT_ROOT / "logs"
+        reports_dir = PROJECT_ROOT / "reports"
+        default_device_uri = "Android:///?cap_method=ADBCAP&ori_method=ADBORI"
 
     return BotConfig(
         project_root=PROJECT_ROOT,
-        images_dir=PROJECT_ROOT / "images",
-        logs_dir=PROJECT_ROOT / "logs",
-        reports_dir=PROJECT_ROOT / "reports",
+        images_dir=images_dir,
+        logs_dir=logs_dir,
+        reports_dir=reports_dir,
         # Android 15 上 pip 版 Minicap 可能无法安装，而 JavaCap 在部分机型上
         # 会返回旋转 90° 的画面。ADBCAP 较慢，但方向正确且兼容性最好。
         device_uri=os.getenv(
             "WZRY_DEVICE_URI",
-            "Android:///?cap_method=ADBCAP&ori_method=ADBORI",
+            default_device_uri,
         ),
         package_name=os.getenv("WZRY_PACKAGE_NAME", "com.tencent.tmgp.sgame"),
+        runtime_profile=profile,
         poll_interval=float(os.getenv("WZRY_POLL_INTERVAL", "1")),
         game_poll_interval=float(os.getenv("WZRY_GAME_POLL_INTERVAL", "5")),
         parallel_match_workers=int(os.getenv("WZRY_MATCH_WORKERS", "4")),

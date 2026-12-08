@@ -1,8 +1,9 @@
 # WZRYBot
 
-基于 Python、Airtest 和 ADB 的 Android 视觉自动化脚本，用于自动重复完成
-《王者荣耀》5v5 人机快速模式。脚本不修改游戏客户端、不读取游戏内存、
-不做逆向，仅通过手机截图、图片模板匹配和 ADB 点击推动页面流程。
+基于 Python、Airtest 和 ADB 的 Android 视觉自动化脚本，用于在 MuMu 模拟器
+中自动重复完成《王者荣耀》5v5 人机快速模式，刷账号等级经验，辅助完成
+师徒任务中的等级与对局要求。脚本不修改游戏客户端、不读取游戏内存、不做
+逆向，仅通过模拟器或手机截图、图片模板匹配和 ADB 点击推动页面流程。
 
 当前版本已经支持从启动页进入游戏、处理新号常见弹窗、选择人机快速模式、
 开始匹配、确认匹配、尝试选择第一个英雄、等待对局结束、处理多层结算页并
@@ -12,6 +13,27 @@
 > 自动化操作可能违反游戏服务条款并导致账号处罚。请只在你有权控制的设备
 > 和测试账号上使用，并自行承担账号风险。本项目不会绕过健康系统，也不会
 > 自动切换账号。
+
+## 设备方案与代码关系
+
+项目最初使用 USB 数据线连接 Android 手机，后来增加并实测了 MuMu 模拟器。
+当前以 **MuMu 模拟器为默认主方案**，USB 手机作为兼容备选方案保留。
+
+这不是两套业务代码。两种设备共用同一套 Python/Airtest 流程，包括状态机、
+弹窗处理、英雄选择、对局等待、结算、循环控制、健康系统检测和日志。运行时
+只根据 `--profile` 切换设备连接配置和图片模板目录：
+
+| 项目 | MuMu 模拟器（默认） | USB Android 手机（备选） |
+|---|---|---|
+| 启动参数 | `--profile mumu`，可省略 | `--profile phone` |
+| ADB 连接 | 本机 TCP 端口，如 `127.0.0.1:16384` | USB 调试设备序列号 |
+| 设备启动 | 可由 `mumu-cli` 自动启动实例 | 用户手动连接并解锁手机 |
+| 图片模板 | `images_mumu/` | `images/` |
+| 业务状态机 | 共用 `bot/state_machine.py` | 共用 `bot/state_machine.py` |
+
+之所以保留两套图片目录，是因为模拟器和手机的分辨率、缩放及渲染效果可能
+不同；模板不同不代表流程代码不同。已经删除的按键精灵版本才是另一套实现，
+当前仓库不再包含或维护它。
 
 ## 功能概览
 
@@ -58,15 +80,16 @@ flowchart LR
 推荐环境：
 
 - Windows 10 或 Windows 11
-- Android 手机和可传输数据的 USB 线
+- Windows 版 MuMu 模拟器；使用备选方案时需 Android 手机和 USB 数据线
 - Python 3.11
 - Airtest 1.4.3
 - ADB（Android Debug Bridge）
 - AirtestIDE，可选，仅用于采集和调试图片模板
 
-如果 PowerShell 提示找不到 `adb`，请安装 Google Android SDK
-Platform-Tools，并把其目录加入系统 `PATH`；也可以使用 AirtestIDE 随附的
-ADB，但仍需保证启动脚本的终端能够执行 `adb devices`。
+MuMu 主方案通过官方 CLI 和 Airtest 的 ADB 链路连接，不要求手机开启 USB
+调试。使用 USB 手机方案时，如果 PowerShell 提示找不到 `adb`，请安装 Google
+Android SDK Platform-Tools 并加入系统 `PATH`，确保终端能够执行
+`adb devices`。独立安装 Platform-Tools 也有助于排查模拟器连接问题。
 
 ### 为什么推荐 Python 3.11
 
@@ -102,7 +125,52 @@ py -3.11 -m venv .venv
 airtest==1.4.3
 ```
 
-## 开启 USB 调试
+## MuMu 模拟器版
+
+MuMu 是当前默认运行配置，不需要手机、USB 线或手机 USB 调试。Airtest 仍在
+电脑上的 Python 主进程中运行，通过 MuMu 的本机 ADB TCP 端口控制模拟器。
+USB 手机版作为兼容配置保留，继续使用独立的 `images/` 素材。
+
+当前已在本机实测：
+
+- MuMu 版本 `5.24.5.3354`，实例编号 `0`
+- 自动发现 `D:\01_Application\MuMuPlayer\nx_main\mumu-cli.exe`
+- 自动连接 `127.0.0.1:16384`
+- 游戏包 `com.tencent.tmgp.sgame`，横屏截图 `1920 × 1092`
+- Airtest 截图、旧模板缩放识别和实际点击均已通过
+
+先做一次不点击游戏页面的环境检查：
+
+```powershell
+conda run --no-capture-output -n wzrybot python -u main.py --check-device
+```
+
+再旁观运行一局：
+
+```powershell
+conda run --no-capture-output -n wzrybot python -u main.py --run-once
+```
+
+单局确认正常后启用交互式循环：
+
+```powershell
+conda run --no-capture-output -n wzrybot python -u main.py --cli
+```
+
+默认使用实例 `0`。多开时可添加 `--mumu-index 1`；自动发现失败时添加：
+
+```powershell
+--mumu-cli "D:\01_Application\MuMuPlayer\nx_main\mumu-cli.exe"
+```
+
+脚本会复用已经运行的实例，且不会在结束时关闭它。如果实例是本次脚本自动
+启动的，程序结束时才会自动关闭；添加 `--keep-emulator-open` 可让它继续运行。
+模拟器模板单独存放在 `images_mumu/`，后续调整不会影响手机版模板。
+
+## USB 手机兼容方案
+
+只有使用 `--profile phone` 时才需要执行本节操作。它与 MuMu 主方案共用状态机，
+但使用 `images/` 中的手机版模板。
 
 不同品牌手机的菜单名称会略有差异，通常按以下步骤操作：
 
@@ -132,11 +200,11 @@ ABC123456789    device
 ## AirtestIDE 的用途
 
 AirtestIDE 不是脚本的启动器。正式运行时执行的是 `main.py`，它会导入
-Airtest 并自动连接手机。
+Airtest 并按所选配置自动连接手机或 MuMu。
 
 AirtestIDE 主要用于：
 
-- 查看手机实时画面
+- 查看手机或模拟器实时画面
 - 录制一次人工流程
 - 截取按钮或页面锚点模板
 - 调试单张模板的匹配区域和阈值
@@ -146,9 +214,10 @@ AirtestIDE 主要用于：
 
 ## 图片模板
 
-项目运行依赖 `images/` 中的图片模板。当前模板来自分辨率为
-`2800 × 1272` 的横屏设备。不同分辨率、显示缩放、游戏画质或界面版本可能
-导致匹配失败，这时需要使用目标手机重新采集模板。
+手机版运行依赖 `images/`，模板最初采集于 `2800 × 1272` 的横屏设备；MuMu
+模式运行依赖 `images_mumu/`，其中关键模板已按 `1920 × 1092` 模拟器画面重新
+采集，其余模板由 Airtest 按记录分辨率缩放。不同分辨率、显示缩放、游戏画质
+或界面版本可能导致匹配失败，这时只需更新对应设备目录中的模板。
 
 采集时应遵循以下原则：
 
@@ -158,12 +227,16 @@ AirtestIDE 主要用于：
 4. 页面内容会变化时，使用稳定的关闭按钮或标题作为锚点。
 5. 未知弹窗使用“页面锚点 + 动作按钮”的独立规则，不盲点屏幕。
 
-完整模板说明参见 [images/README.md](images/README.md)。
+模板说明参见 [images_mumu/README.md](images_mumu/README.md) 和
+[images/README.md](images/README.md)。
 
 检查必需模板是否齐全：
 
 ```powershell
 conda run -n wzrybot python main.py --validate-only
+
+# 检查兼容的USB手机版模板
+conda run -n wzrybot python main.py --profile phone --validate-only
 ```
 
 预检只能确认文件存在，不能证明模板适合当前手机。首次运行仍建议旁观验证。
@@ -273,7 +346,12 @@ WZRYBot 控制台
 
 | 参数 | 说明 |
 |---|---|
-| `--validate-only` | 只检查必需图片模板，不连接手机 |
+| `--profile mumu/phone` | 选择MuMu模拟器或USB手机版，默认 `mumu` |
+| `--mumu-index 0` | 选择MuMu多开实例编号 |
+| `--mumu-cli 路径` | 手动指定 `mumu-cli.exe` |
+| `--keep-emulator-open` | 结束后保留本次由脚本启动的MuMu实例 |
+| `--check-device` | 只检查ADB、游戏安装和显示信息，不操作页面 |
+| `--validate-only` | 只检查当前配置的必需图片模板，不连接设备 |
 | `--launch` | 连接后先启动游戏 |
 | `--detect` | 只识别当前页面 |
 | `--detect-timeout 秒数` | 设置页面识别等待时间 |
@@ -291,13 +369,14 @@ python main.py --help
 
 ## 多设备和渠道包配置
 
-默认设备 URI：
+USB 手机配置的默认设备 URI：
 
 ```text
 Android:///?cap_method=ADBCAP&ori_method=ADBORI
 ```
 
-`ADBCAP + ADBORI` 用于兼容当前测试的 Android 15 设备。多台手机同时连接时，
+MuMu 配置会自动从官方 CLI 获取当前实例的本机 ADB 端口。`ADBCAP + ADBORI`
+用于兼容当前测试的 Android 15 手机。多台手机同时连接时，
 先运行 `adb devices` 获取序列号，再在当前 PowerShell 会话中设置：
 
 ```powershell
@@ -423,12 +502,14 @@ WZRYBot/
 │   ├── detail_log_window.py   # 详细 PowerShell 日志窗口
 │   ├── logging_config.py      # 独立文件日志和终端日志分流
 │   ├── loop_runner.py         # 多局循环、时长、暂停和报告
+│   ├── mumu_runtime.py        # MuMu实例启动、ADB连接和安全关闭
 │   ├── overlay_resolver.py    # 弹窗与健康系统优先处理
 │   ├── state_detector.py      # 当前页面识别
 │   ├── state_machine.py       # 单局状态机
 │   └── states.py              # 状态定义
 ├── capture.air/               # AirtestIDE 原始录制参考
-├── images/                    # 正式运行使用的图片模板
+├── images_mumu/               # MuMu默认配置使用的图片模板
+├── images/                    # USB手机版兼容模板
 ├── logs/                      # 运行日志和异常截图，内容不提交
 ├── reports/                   # 循环摘要，内容不提交
 └── tests/                     # 单元测试
@@ -438,7 +519,7 @@ WZRYBot/
 
 ## 测试
 
-不连接手机即可运行单元测试：
+不连接任何手机或模拟器即可运行单元测试：
 
 ```powershell
 conda run -n wzrybot python -m unittest discover -s tests -v
@@ -449,7 +530,8 @@ conda run -n wzrybot python -m unittest discover -s tests -v
 面板等关键行为。
 
 仓库同时提供 `.github/workflows/tests.yml`。推送或提交 Pull Request 时，
-GitHub Actions 会在 Windows + Python 3.11 环境运行测试和模板预检。
+GitHub Actions 会在 Windows + Python 3.11 环境运行测试，并分别预检 MuMu 与
+USB 手机版模板。
 
 ## 当前边界和后续计划
 
@@ -465,11 +547,6 @@ GitHub Actions 会在 Windows + Python 3.11 环境运行测试和模板预检。
 建议后续按实际现场截图逐项扩展网络重连、强制下线页面和更稳定的局内锚点。
 目标等级检测可通过 `LoopRunner` 已预留的 `goal_check` 回调接入。
 
-## 参考
-
-项目早期方案参考了
-[hxworm/WZRY_AirtestIDE](https://github.com/hxworm/WZRY_AirtestIDE) 的纯视觉
-Airtest 自动化思路，并在此基础上重新组织为模块化、有界状态机、有限恢复和
-双窗口循环控制结构。
+## 声明
 
 本项目与腾讯、天美工作室群、王者荣耀及 Airtest 官方无隶属或授权关系。

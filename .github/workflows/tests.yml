@@ -32,7 +32,9 @@ jobs:
           PYTHONIOENCODING: utf-8
         run: python -m unittest discover -s tests -v
 
-      - name: Validate required templates
+      - name: Validate MuMu and phone templates
         env:
           PYTHONIOENCODING: utf-8
-        run: python main.py --validate-only
+        run: |
+          python main.py --profile mumu --validate-only
+          python main.py --profile phone --validate-only

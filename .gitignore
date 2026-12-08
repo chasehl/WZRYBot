@@ -28,8 +28,14 @@ Desktop.ini
 *.log
 logs/*
 !logs/.gitkeep
+!logs/mumu/
+logs/mumu/*
+!logs/mumu/.gitkeep
 reports/*
 !reports/.gitkeep
+!reports/mumu/
+reports/mumu/*
+!reports/mumu/.gitkeep
 
 # Packaging output
 build/

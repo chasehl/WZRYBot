@@ -2,7 +2,9 @@ from __future__ import annotations
 
 import unittest
 from pathlib import Path
+from tempfile import TemporaryDirectory
 from types import SimpleNamespace
+from unittest.mock import Mock
 
 import numpy as np
 
@@ -81,6 +83,23 @@ class AirtestGatewayTests(unittest.TestCase):
         self.assertEqual("popup", match.template_name)
         self.assertEqual(1, device.snapshot_calls)
         self.assertIs(resource.screens[0], popup.screens[0])
+
+    def test_diagnostic_screenshot_does_not_mask_adb_failure(self) -> None:
+        with TemporaryDirectory() as temp_dir:
+            config = SimpleNamespace(
+                logs_dir=Path(temp_dir),
+                parallel_match_workers=1,
+            )
+            gateway = AirtestGateway(config, FakeRegistry({}))  # type: ignore[arg-type]
+            gateway._api = SimpleNamespace(
+                snapshot=Mock(side_effect=RuntimeError("ADB device not found"))
+            )
+            gateway._device = object()
+
+            with self.assertLogs("bot.airtest_gateway", level="ERROR"):
+                result = gateway.save_diagnostic_screenshot("adb_lost")
+
+        self.assertIsNone(result)
 
 
 if __name__ == "__main__":
